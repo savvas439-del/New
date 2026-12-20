@@ -4515,7 +4515,19 @@ window.PULSE_API = window.PULSE_API || '';
   state.chats.forEach(c => { if (/^c\d+$/.test(c.id)) publish(c); });
 
   /* --- отправка --- */
-  const enqueue = (id, m) => { if (API) call('/api/send', { ...auth(), to: id, msg: m }); else { const q = rd(box(id), []); q.push(m); wr(box(id), q); } };
+  async function sendRetry(payload, n = 0) {   // повторяет отправку, перерегистрируется и сообщает о неудаче
+    const r = await call('/api/send', payload);
+    if (!r.error || r.error === 'banned') return r;
+    const quiet = ['typing', 'read'].includes(payload.msg && payload.msg.k);
+    if (r.error === 'auth') register();
+    if (quiet) return r;
+    if (r.error === 'auth' || r.error === 'net' || r.error === 'nouser' || r.status >= 500) {
+      if (n < 6) { setTimeout(() => sendRetry(payload, n + 1), 3000 * (n + 1)); return r; }
+      toast(r.error === 'nouser' ? 'Не доставлено: получателя нет на сервере' : 'Не удалось отправить сообщение, проверьте сеть');
+    }
+    return r;
+  }
+  const enqueue = (id, m) => { if (API) sendRetry({ ...auth(), to: id, msg: m }); else { const q = rd(box(id), []); q.push(m); wr(box(id), q); } };
   window.pulseEnqueue = enqueue;
   /* правки, удаления и реакции доходят до собеседников */
   window.pulseSync = (c, payload) => {
@@ -4606,7 +4618,7 @@ window.PULSE_API = window.PULSE_API || '';
     if (first) { toast('Новое сообщение: ' + first.name); if (window.pulseSendRead) window.pulseSendRead(); }
   }
   async function pull() {
-    if (API) { const r = await call('/api/inbox?id=' + encodeURIComponent(me().id) + '&secret=' + me().secret); if (r.items && r.items.length) process(r.items); return; }
+    if (API) { const r = await call('/api/inbox?id=' + encodeURIComponent(me().id) + '&secret=' + me().secret); if (r.error === 'auth') register(); if (r.items && r.items.length) process(r.items); return; }
     const key = box(me().id), q = rd(key, []); if (!q.length) return;
     try { localStorage.removeItem(key); } catch (e) { return; }
     process(q);
@@ -4626,6 +4638,7 @@ window.PULSE_API = window.PULSE_API || '';
     news.msgs = news.msgs.filter(m => m.from !== 'other'); news.unread = 0; save();
   })();
   setInterval(pull, API ? 2000 : 1500);
+  if (API) setInterval(register, 120000);
   setInterval(syncContacts, 3000); dedupeUsers();
   if (!API) setInterval(() => { const k = JSON.stringify(state.users.map(u => [u.id, u.u, u.name, u.emoji, u.inv && u.inv.length, u.avatar && u.avatar.length, u.frame, u.badges])); window.syncPeople(); dedupeUsers(); if (k !== JSON.stringify(state.users.map(u => [u.id, u.u, u.name, u.emoji, u.inv && u.inv.length, u.avatar && u.avatar.length, u.frame, u.badges]))) { save(); applyPeopleViews([lastOpenU]); } }, 2000);
   window.addEventListener('storage', e => { if (!API && e.key === box(me().id)) pull(); });
